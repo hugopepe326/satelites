@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ORBITAL // TRACKER — Globe.gl Engine</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #04060B;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #globe-container {
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+    #sat-callout {
+      position: fixed;
+      pointer-events: none;
+      display: none;
+      background: rgba(10, 15, 28, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.6);
+      border-radius: 8px;
+      padding: 5px 9px;
+      color: #F1F5F9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 11px;
+      line-height: 1.3;
+      z-index: 20;
+      white-space: nowrap;
+      box-shadow: 0 4px 18px rgba(0, 229, 255, 0.18);
+    }
+    #sat-callout .name {
+      font-weight: 700;
+      font-size: 12px;
+    }
+    #sat-callout .meta {
+      color: #94A3B8;
+      font-family: monospace;
+      font-size: 10px;
+    }
+    #radar-reticle {
+      position: fixed;
+      pointer-events: none;
+      display: none;
+      width: 34px;
+      height: 34px;
+      margin-left: -17px;
+      margin-top: -17px;
+      border-radius: 50%;
+      border: 2px solid #00E5FF;
+      box-shadow: 0 0 12px rgba(0, 229, 255, 0.65);
+      z-index: 15;
+      animation: pulseRing 1.4s ease-out infinite;
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.7); opacity: 0.95; }
+      100% { transform: scale(1.85); opacity: 0.0; }
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/globe.gl@2.35.1/dist/globe.gl.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+</head>
+<body>
+  <div id="globe-container"></div>
+  <div id="radar-reticle"></div>
+  <div id="sat-callout">
+    <div class="name" id="callout-name"></div>
+    <div class="meta" id="callout-meta"></div>
+  </div>
+
+  <script>
+    (function () {
+      const EARTH_RADIUS_KM = 6371.0;
+      const GLOBE_RADIUS = 100.0;
+      let disposed = false;
+
+      function notifyError(msg) {
+        if (disposed) return;
+        disposed = true;
+        if (window.AndroidBridge && window.AndroidBridge.onGlobeError) {
+          window.AndroidBridge.onGlobeError(String(msg));
+        }
+      }
+
+      if (typeof THREE === 'undefined' || typeof Globe === 'undefined') {
+        notifyError('No se pudo cargar Three.js / Globe.gl');
+        return;
+      }
+
+      const container = document.getElementById('globe-container');
+      const reticleEl = document.getElementById('radar-reticle');
+      const calloutEl = document.getElementById('sat-callout');
+      const calloutName = document.getElementById('callout-name');
+      const calloutMeta = document.getElementById('callout-meta');
+
+      const DAY_TEX_URL = 'https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-blue-marble.jpg';
+      const NIGHT_TEX_URL = 'https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-night.jpg';
+
+      const initialAlt = window.innerWidth < window.innerHeight ? 3.15 : 2.35;
+      let world;
+      try {
+        world = Globe({
+          animateIn: false,
+          rendererConfig: { antialias: false, alpha: false, powerPreference: 'default' }
+        })(container)
+          .backgroundColor('#04060B')
+          .showAtmosphere(true)
+          .atmosphereColor('#38BDF8')
+          .atmosphereAltitude(0.16)
+          .showGraticules(true)
+          .pointOfView({ lat: 22, lng: -20, altitude: initialAlt }, 0);
+
+        const renderer = world.renderer();
+        if (renderer) {
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+          const canvas = renderer.domElement;
+          if (canvas) {
+            canvas.style.touchAction = 'none';
+            canvas.addEventListener('webglcontextlost', function (e) {
+              e.preventDefault();
+              notifyError('WebGL context lost');
+            }, false);
+          }
+        }
+      } catch (err) {
+        notifyError('Error inicializando WebGL: ' + err.message);
+        return;
+      }
+
+      container.style.touchAction = 'none';
+      const controls = world.controls();
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+      controls.enableZoom = true;
+      controls.enableRotate = true;
+      controls.enablePan = false;
+      controls.minDistance = 110;
+      controls.maxDistance = 850;
+      controls.rotateSpeed = 0.75;
+      controls.zoomSpeed = 1.65;
+      if (THREE.TOUCH) {
+        controls.touches = {
+          ONE: THREE.TOUCH.ROTATE,
+          TWO: THREE.TOUCH.DOLLY_ROTATE
+        };
+      }
+
+      // Lightweight procedural starfield (avoids heavy 4K night-sky texture allocation)
+      (function addStarfield() {
+        const starCount = 700;
+        const starGeo = new THREE.BufferGeometry();
+        const starPos = new Float32Array(starCount * 3);
+        for (let i = 0; i < starCount; i++) {
+          const theta = Math.random() * Math.PI * 2;
+          const phi = Math.acos(2 * Math.random() - 1);
+          const r = 1600;
+          starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+          starPos[i * 3 + 1] = r * Math.cos(phi);
+          starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        const starMat = new THREE.PointsMaterial({ color: 0xCBD5E1, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0.75 });
+        world.scene().add(new THREE.Points(starGeo, starMat));
+      })();
+
+      // Single-load Earth Day/Night textures with mipmaps disabled to keep WebGL memory low
+      const texLoader = new THREE.TextureLoader();
+      texLoader.setCrossOrigin('anonymous');
+
+      function loadLowMemTexture(url) {
+        const tex = texLoader.load(url);
+        tex.generateMipmaps = false;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.anisotropy = 1;
+        return tex;
+      }
+
+      const dayTex = loadLowMemTexture(DAY_TEX_URL);
+      const nightTex = loadLowMemTexture(NIGHT_TEX_URL);
+      const sunDirUniform = { value: new THREE.Vector3(1, 0.2, 0.3).normalize() };
+
+      const terminatorMaterial = new THREE.ShaderMaterial({
+        uniforms: {
+          uDayTex: { value: dayTex },
+          uNightTex: { value: nightTex },
+          uSunDir: sunDirUniform
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vWorldNormal;
+          varying vec3 vWorldPos;
+          void main() {
+            vUv = uv;
+            vec4 worldPos = modelMatrix * vec4(position, 1.0);
+            vWorldPos = worldPos.xyz;
+            vWorldNormal = normalize(mat3(modelMatrix) * normal);
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `,
+        fragmentShader: `
+          precision mediump float;
+          uniform sampler2D uDayTex;
+          uniform sampler2D uNightTex;
+          uniform vec3 uSunDir;
+          varying vec2 vUv;
+          varying vec3 vWorldNormal;
+          varying vec3 vWorldPos;
+
+          void main() {
+            vec3 N = normalize(vWorldNormal);
+            vec3 L = normalize(uSunDir);
+            vec3 V = normalize(cameraPosition - vWorldPos);
+
+            float ndotl = dot(N, L);
+            float dayMix = smoothstep(-0.14, 0.16, ndotl);
+
+            vec3 dayCol = texture2D(uDayTex, vUv).rgb;
+            vec3 nightCol = texture2D(uNightTex, vUv).rgb;
+
+            vec3 H = normalize(L + V);
+            float spec = pow(max(dot(N, H), 0.0), 24.0) * 0.16 * smoothstep(0.0, 0.3, ndotl);
+            vec3 litDay = dayCol * (0.30 + 0.85 * max(ndotl, 0.0)) + vec3(0.45, 0.78, 1.0) * spec;
+
+            float twilight = exp(-ndotl * ndotl * 60.0) * 0.30;
+            vec3 twilightGlow = vec3(0.98, 0.44, 0.16) * twilight;
+
+            vec3 litNight = nightCol * 1.45 + vec3(0.012, 0.025, 0.06);
+            vec3 color = mix(litNight, litDay, dayMix) + twilightGlow;
+
+            float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
+            color += mix(vec3(0.05, 0.22, 0.48), vec3(0.22, 0.76, 1.0), dayMix) * fresnel * 0.45;
+
+            gl_FragColor = vec4(color, 1.0);
+          }
+        `
+      });
+      world.globeMaterial(terminatorMaterial);
+
+      function computeSubsolarLatLon(date) {
+        const jd = date.getTime() / 86400000.0 + 2440587.5;
+        const n = jd - 2451545.0;
+        const deg2rad = Math.PI / 180.0;
+        const l = ((280.460 + 0.9856474 * n) % 360.0 + 360.0) % 360.0;
+        const g = (((357.528 + 0.9856003 * n) % 360.0 + 360.0) % 360.0) * deg2rad;
+        const lambda = (l + 1.915 * Math.sin(g) + 0.020 * Math.sin(2.0 * g)) * deg2rad;
+        const epsilon = (23.439 - 0.0000004 * n) * deg2rad;
+
+        const sunEciX = Math.cos(lambda);
+        const sunEciY = Math.cos(epsilon) * Math.sin(lambda);
+        const sunEciZ = Math.sin(epsilon) * Math.sin(lambda);
+
+        const tut1 = (jd - 2451545.0) / 36525.0;
+        let gmst = -6.2e-6 * tut1 * tut1 * tut1 + 0.093104 * tut1 * tut1 +
+          (876600.0 * 3600.0 + 8640184.812866) * tut1 + 67310.54841;
+        gmst = ((gmst * deg2rad / 240.0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+
+        const cosG = Math.cos(gmst);
+        const sinG = Math.sin(gmst);
+        const ecefX = sunEciX * cosG + sunEciY * sinG;
+        const ecefY = -sunEciX * sinG + sunEciY * cosG;
+        const ecefZ = sunEciZ;
+
+        const latDeg = Math.atan2(ecefZ, Math.sqrt(ecefX * ecefX + ecefY * ecefY)) / deg2rad;
+        const lonDeg = Math.atan2(ecefY, ecefX) / deg2rad;
+        return { lat: latDeg, lng: lonDeg };
+      }
+
+      // Dynamic Satellite Buffer
+      let satCatalog = [];
+      let selectedNoradId = null;
+      let followSelected = false;
+
+      let bufferCapacity = 256;
+      const satGeo = new THREE.BufferGeometry();
+      let posAttr = new THREE.BufferAttribute(new Float32Array(bufferCapacity * 3), 3);
+      let colAttr = new THREE.BufferAttribute(new Float32Array(bufferCapacity * 3), 3);
+      let sizeAttr = new THREE.BufferAttribute(new Float32Array(bufferCapacity), 1);
+      satGeo.setAttribute('position', posAttr);
+      satGeo.setAttribute('aColor', colAttr);
+      satGeo.setAttribute('aSize', sizeAttr);
+      satGeo.setDrawRange(0, 0);
+
+      function ensureCapacity(needed) {
+        if (needed <= bufferCapacity) return;
+        bufferCapacity = Math.max(needed, bufferCapacity * 2);
+        posAttr = new THREE.BufferAttribute(new Float32Array(bufferCapacity * 3), 3);
+        colAttr = new THREE.BufferAttribute(new Float32Array(bufferCapacity * 3), 3);
+        sizeAttr = new THREE.BufferAttribute(new Float32Array(bufferCapacity), 1);
+        satGeo.setAttribute('position', posAttr);
+        satGeo.setAttribute('aColor', colAttr);
+        satGeo.setAttribute('aSize', sizeAttr);
+      }
+
+      const satMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        uniforms: {
+          uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.5) }
+        },
+        vertexShader: `
+          attribute vec3 aColor;
+          attribute float aSize;
+          uniform float uPixelRatio;
+          varying vec3 vColor;
+          void main() {
+            vColor = aColor;
+            vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = clamp(aSize * uPixelRatio * (260.0 / -mvPosition.z), 4.0, 34.0);
+            gl_Position = projectionMatrix * mvPosition;
+          }
+        `,
+        fragmentShader: `
+          precision mediump float;
+          varying vec3 vColor;
+          void main() {
+            vec2 c = gl_PointCoord - vec2(0.5);
+            float d = length(c);
+            if (d > 0.5) discard;
+            float core = smoothstep(0.22, 0.04, d);
+            float halo = smoothstep(0.5, 0.14, d) * 0.78;
+            vec3 col = mix(vColor, vec3(1.0), core * 0.85);
+            gl_FragColor = vec4(col, clamp(core + halo, 0.0, 1.0));
+          }
+        `
+      });
+
+      const satPoints = new THREE.Points(satGeo, satMat);
+      satPoints.frustumCulled = false;
+      world.scene().add(satPoints);
+
+      world
+        .pathsData([])
+        .pathPoints('points')
+        .pathPointLat(p => p[0])
+        .pathPointLng(p => p[1])
+        .pathPointAlt(p => p[2])
+        .pathColor('color')
+        .pathStroke('stroke')
+        .pathDashLength(0.25)
+        .pathDashGap(0.06)
+        .pathDashAnimateTime('dashAnimate')
+        .ringsData([])
+        .ringLat('lat')
+        .ringLng('lng')
+        .ringColor('color')
+        .ringMaxRadius('maxR')
+        .ringPropagationSpeed(2.2)
+        .ringRepeatPeriod(950);
+
+      function hexToRgbNorm(hex) {
+        const clean = hex.replace('#', '');
+        const num = parseInt(clean, 16);
+        return [
+          ((num >> 16) & 255) / 255.0,
+          ((num >> 8) & 255) / 255.0,
+          (num & 255) / 255.0
+        ];
+      }
+
+      function propagateSatAtDate(sat, date, gmst) {
+        if (sat.satrec && typeof satellite !== 'undefined') {
+          try {
+            const pv = satellite.propagate(sat.satrec, date);
+            if (pv && pv.position) {
+              const gd = satellite.eciToGeodetic(pv.position, gmst);
+              const lat = satellite.degreesLat(gd.latitude);
+              const lng = satellite.degreesLong(gd.longitude);
+              const altKm = gd.height;
+              if (!isNaN(lat) && !isNaN(lng) && !isNaN(altKm) && altKm > 70) {
+                sat.lat = lat;
+                sat.lng = lng;
+                sat.altKm = altKm;
+                return { lat, lng, altKm };
+              }
+            }
+          } catch (_) {}
+        }
+        return { lat: sat.lat, lng: sat.lng, altKm: sat.altKm };
+      }
+
+      function updateSelectedOrbitAndRings(now) {
+        if (selectedNoradId == null) {
+          world.pathsData([]);
+          world.ringsData([]);
+          return;
+        }
+        const sat = satCatalog.find(s => s.noradId === selectedNoradId);
+        if (!sat) {
+          world.pathsData([]);
+          world.ringsData([]);
+          return;
+        }
+
+        const periodMin = Math.min(Math.max(sat.periodMin || 95, 85), 2400);
+        const periodMs = periodMin * 60000;
+        const pastPts = [];
+        const futurePts = [];
+
+        if (sat.satrec && typeof satellite !== 'undefined') {
+          for (let i = 30; i >= 0; i--) {
+            const t = new Date(now.getTime() - (periodMs * 0.28 * i) / 30);
+            const g = satellite.gstime(t);
+            const pv = satellite.propagate(sat.satrec, t);
+            if (pv && pv.position) {
+              const gd = satellite.eciToGeodetic(pv.position, g);
+              pastPts.push([
+                satellite.degreesLat(gd.latitude),
+                satellite.degreesLong(gd.longitude),
+                Math.max(gd.height / EARTH_RADIUS_KM, 0.015)
+              ]);
+            }
+          }
+          for (let i = 0; i <= 96; i++) {
+            const t = new Date(now.getTime() + (periodMs * 1.0 * i) / 96);
+            const g = satellite.gstime(t);
+            const pv = satellite.propagate(sat.satrec, t);
+            if (pv && pv.position) {
+              const gd = satellite.eciToGeodetic(pv.position, g);
+              futurePts.push([
+                satellite.degreesLat(gd.latitude),
+                satellite.degreesLong(gd.longitude),
+                Math.max(gd.height / EARTH_RADIUS_KM, 0.015)
+              ]);
+            }
+          }
+        }
+
+        const gmstNow = typeof satellite !== 'undefined' ? satellite.gstime(now) : 0;
+        const cur = propagateSatAtDate(sat, now, gmstNow);
+        const horizonRad = Math.acos(Math.min(1.0, EARTH_RADIUS_KM / (EARTH_RADIUS_KM + Math.max(cur.altKm, 120))));
+        const lat0 = cur.lat * Math.PI / 180;
+        const lon0 = cur.lng * Math.PI / 180;
+        const footprintPts = [];
+        for (let i = 0; i <= 48; i++) {
+          const brng = (2 * Math.PI * i) / 48;
+          const lat = Math.asin(
+            Math.max(-1, Math.min(1, Math.sin(lat0) * Math.cos(horizonRad) + Math.cos(lat0) * Math.sin(horizonRad) * Math.cos(brng)))
+          );
+          const lon = lon0 + Math.atan2(
+            Math.sin(brng) * Math.sin(horizonRad) * Math.cos(lat0),
+            Math.cos(horizonRad) - Math.sin(lat0) * Math.sin(lat)
+          );
+          footprintPts.push([lat * 180 / Math.PI, ((lon * 180 / Math.PI + 540) % 360) - 180, 0.004]);
+        }
+
+        const paths = [];
+        if (pastPts.length > 1) {
+          paths.push({ points: pastPts, color: sat.color + '80', stroke: 2.0, dashAnimate: 0 });
+        }
+        if (futurePts.length > 1) {
+          paths.push({ points: futurePts, color: sat.color, stroke: 2.6, dashAnimate: 4500 });
+        }
+        if (footprintPts.length > 2) {
+          paths.push({ points: footprintPts, color: sat.color + 'B8', stroke: 1.8, dashAnimate: 0 });
+        }
+
+        world.pathsData(paths);
+        world.ringsData([{
+          lat: cur.lat,
+          lng: cur.lng,
+          color: () => sat.color,
+          maxR: Math.max(4, (horizonRad * 180 / Math.PI) * 0.45)
+        }]);
+      }
+
+      let lastOrbitRefreshMs = 0;
+      let lastPropMs = 0;
+      function animateLoop(ts) {
+        if (disposed) return;
+        requestAnimationFrame(animateLoop);
+
+        // Throttle SGP4 propagation to ~20 Hz to avoid stressing emulator WebGL/JS thread
+        if (ts - lastPropMs < 48) return;
+        lastPropMs = ts;
+
+        const now = new Date();
+        const subsolar = computeSubsolarLatLon(now);
+        const sunCoords = world.getCoords(subsolar.lat, subsolar.lng, 0);
+        sunDirUniform.value.set(sunCoords.x, sunCoords.y, sunCoords.z).normalize();
+
+        const gmst = typeof satellite !== 'undefined' ? satellite.gstime(now) : 0;
+        const count = satCatalog.length;
+        ensureCapacity(count);
+
+        const posArr = posAttr.array;
+        const colArr = colAttr.array;
+        const sizeArr = sizeAttr.array;
+
+        let selectedScreen = null;
+        let selectedSatObj = null;
+
+        for (let i = 0; i < count; i++) {
+          const sat = satCatalog[i];
+          const cur = propagateSatAtDate(sat, now, gmst);
+          const coords = world.getCoords(cur.lat, cur.lng, cur.altKm / EARTH_RADIUS_KM);
+          sat._wx = coords.x;
+          sat._wy = coords.y;
+          sat._wz = coords.z;
+
+          const i3 = i * 3;
+          posArr[i3] = coords.x;
+          posArr[i3 + 1] = coords.y;
+          posArr[i3 + 2] = coords.z;
+
+          colArr[i3] = sat.rgb[0];
+          colArr[i3 + 1] = sat.rgb[1];
+          colArr[i3 + 2] = sat.rgb[2];
+
+          const isSel = sat.noradId === selectedNoradId;
+          sizeArr[i] = isSel ? 22.0 : (sat.isInstitutional ? 12.0 : 7.5);
+
+          if (isSel) {
+            selectedSatObj = sat;
+            selectedScreen = coords;
+          }
+        }
+
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        sizeAttr.needsUpdate = true;
+        satGeo.setDrawRange(0, count);
+
+        if (selectedNoradId != null && now.getTime() - lastOrbitRefreshMs > 20000) {
+          lastOrbitRefreshMs = now.getTime();
+          updateSelectedOrbitAndRings(now);
+        }
+
+        if (selectedSatObj && selectedScreen) {
+          if (followSelected) {
+            world.pointOfView({
+              lat: selectedSatObj.lat,
+              lng: selectedSatObj.lng,
+              altitude: Math.min(Math.max(world.pointOfView().altitude || 1.45, 0.8), 2.2)
+            }, 0);
+          }
+
+          const cam = world.camera();
+          const vec = new THREE.Vector3(selectedScreen.x, selectedScreen.y, selectedScreen.z);
+          const eye = cam.position;
+          const occluded = isOccludedByEarth(eye, vec);
+          vec.project(cam);
+          const w = container.clientWidth;
+          const h = container.clientHeight;
+          const sx = (vec.x * 0.5 + 0.5) * w;
+          const sy = (-vec.y * 0.5 + 0.5) * h;
+
+          if (!occluded && vec.z < 1 && sx > -30 && sx < w + 30 && sy > -30 && sy < h + 30) {
+            reticleEl.style.display = 'block';
+            reticleEl.style.left = sx + 'px';
+            reticleEl.style.top = sy + 'px';
+            reticleEl.style.borderColor = selectedSatObj.color;
+
+            calloutEl.style.display = 'block';
+            calloutEl.style.left = Math.min(sx + 20, w - 190) + 'px';
+            calloutEl.style.top = Math.max(sy - 36, 130) + 'px';
+            calloutEl.style.borderColor = selectedSatObj.color;
+            calloutName.textContent = selectedSatObj.name;
+            calloutMeta.textContent = selectedSatObj.agencyShort + ' · ' + Math.round(selectedSatObj.altKm) + ' km';
+          } else {
+            reticleEl.style.display = 'none';
+            calloutEl.style.display = 'none';
+          }
+        } else {
+          reticleEl.style.display = 'none';
+          calloutEl.style.display = 'none';
+        }
+      }
+
+      function isOccludedByEarth(eye, target) {
+        const dx = target.x - eye.x;
+        const dy = target.y - eye.y;
+        const dz = target.z - eye.z;
+        const lenSq = dx * dx + dy * dy + dz * dz;
+        if (lenSq < 1e-6) return false;
+        const t = -(eye.x * dx + eye.y * dy + eye.z * dz) / lenSq;
+        if (t <= 0 || t >= 1) return false;
+        const cx = eye.x + t * dx;
+        const cy = eye.y + t * dy;
+        const cz = eye.z + t * dz;
+        return (cx * cx + cy * cy + cz * cz) < (GLOBE_RADIUS * GLOBE_RADIUS * 0.97);
+      }
+
+      let downX = 0, downY = 0;
+      container.addEventListener('pointerdown', e => {
+        downX = e.clientX;
+        downY = e.clientY;
+      });
+      container.addEventListener('pointerup', e => {
+        const distMoved = Math.hypot(e.clientX - downX, e.clientY - downY);
+        if (distMoved > 14) return;
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        const cam = world.camera();
+        const eye = cam.position;
+        let bestSat = null;
+        let bestDist = 42;
+
+        for (let i = 0; i < satCatalog.length; i++) {
+          const sat = satCatalog[i];
+          if (sat._wx === undefined) continue;
+          const pt = new THREE.Vector3(sat._wx, sat._wy, sat._wz);
+          if (isOccludedByEarth(eye, pt)) continue;
+          pt.project(cam);
+          if (pt.z >= 1) continue;
+          const sx = (pt.x * 0.5 + 0.5) * w;
+          const sy = (-pt.y * 0.5 + 0.5) * h;
+          const d = Math.hypot(sx - e.clientX, sy - e.clientY);
+          const score = sat.isInstitutional ? d * 0.82 : d;
+          if (d <= 42 && score < bestDist) {
+            bestDist = score;
+            bestSat = sat;
+          }
+        }
+        if (bestSat && window.AndroidBridge && window.AndroidBridge.onSatelliteSelected) {
+          window.AndroidBridge.onSatelliteSelected(bestSat.noradId);
+        }
+      });
+
+      window.OrbitalGlobe = {
+        setSatellites: function (jsonStr) {
+          try {
+            const list = JSON.parse(jsonStr);
+            const parsed = [];
+            for (let i = 0; i < list.length; i++) {
+              const s = list[i];
+              let satrec = null;
+              if (typeof satellite !== 'undefined' && s.tle1 && s.tle2) {
+                try {
+                  satrec = satellite.twoline2satrec(s.tle1, s.tle2);
+                } catch (_) {}
+              }
+              parsed.push({
+                noradId: s.noradId,
+                name: s.name,
+                agencyShort: s.agencyShort,
+                color: s.color,
+                rgb: hexToRgbNorm(s.color),
+                isInstitutional: s.isInstitutional,
+                periodMin: s.periodMin || 95,
+                lat: s.lat || 0,
+                lng: s.lng || 0,
+                altKm: s.altKm || 400,
+                satrec: satrec
+              });
+            }
+            satCatalog = parsed;
+            if (selectedNoradId != null) {
+              lastOrbitRefreshMs = Date.now();
+              updateSelectedOrbitAndRings(new Date());
+            }
+          } catch (err) {
+            notifyError('Error en catálogo Globe.gl: ' + err.message);
+          }
+        },
+        selectSatellite: function (noradId, shouldFollow, shouldFlyTo) {
+          selectedNoradId = noradId;
+          followSelected = !!shouldFollow;
+          lastOrbitRefreshMs = Date.now();
+          updateSelectedOrbitAndRings(new Date());
+          if (shouldFlyTo && noradId != null) {
+            const sat = satCatalog.find(s => s.noradId === noradId);
+            if (sat) {
+              const targetAlt = sat.altKm > 15000 ? 3.2 : (sat.altKm > 2000 ? 2.1 : 1.42);
+              world.pointOfView({ lat: sat.lat, lng: sat.lng, altitude: targetAlt }, 900);
+            }
+          }
+        },
+        setFollow: function (shouldFollow) {
+          followSelected = !!shouldFollow;
+        },
+        zoomBy: function (factor) {
+          const pov = world.pointOfView();
+          const currentAlt = (pov && typeof pov.altitude === 'number') ? pov.altitude : initialAlt;
+          const nextAlt = Math.max(0.14, Math.min(7.2, currentAlt / factor));
+          world.pointOfView({ lat: pov.lat || 0, lng: pov.lng || 0, altitude: nextAlt }, 260);
+        },
+        resetGlobalView: function () {
+          followSelected = false;
+          world.pointOfView({ lat: 20, lng: -20, altitude: initialAlt }, 900);
+        }
+      };
+
+      window.addEventListener('resize', () => {
+        if (!disposed) {
+          world.width(container.clientWidth).height(container.clientHeight);
+        }
+      });
+
+      requestAnimationFrame(animateLoop);
+      if (window.AndroidBridge && window.AndroidBridge.onGlobeReady) {
+        window.AndroidBridge.onGlobeReady();
+      }
+    })();
+  </script>
+</body>
+</html>

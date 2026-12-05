@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Orbital Tracker</string>
+    <string name="hud_brand_title">ORBITAL // TRACKER</string>
+    <string name="hud_subtitle">TELEMETRÍA SGP4 EN VIVO</string>
+    <string name="search_placeholder">Buscar satélite o NORAD ID…</string>
+    <string name="mode_institutional">Científicas / Institucionales</string>
+    <string name="mode_all">Todas (incl. constelaciones)</string>
+    <string name="action_follow_satellite">Seguir Satélite</string>
+    <string name="action_global_view">Vista Global</string>
+    <string name="action_refresh">Actualizar efemérides</string>
+    <string name="agency_all">Todas</string>
+    <string name="agency_usa">NASA / EE. UU.</string>
+    <string name="agency_rus">Rusia / Roscosmos</string>
+    <string name="agency_chn">China / CNSA</string>
+    <string name="agency_esa">Europa / ESA</string>
+    <string name="loading_catalog">Descargando efemérides GP y SATCAT de CelesTrak…</string>
+    <string name="error_catalog">No se pudieron obtener efemérides reales</string>
+    <string name="retry">Reintentar</string>
+    <string name="section_identification">Identificación</string>
+    <string name="section_launch_history">Lanzamiento e Historia</string>
+    <string name="section_live_telemetry">Telemetría Orbital en Vivo (1 Hz)</string>
+    <string name="section_orbital_elements">Parámetros Orbitales</string>
+    <string name="section_mission_brief">Descripción de la Misión</string>
+    <string name="wikidata_loading">Consultando registros NASA / Wikidata…</string>
+    <string name="wikidata_unavailable">Sin ficha enciclopédica adicional en Wikidata para este objeto.</string>
+</resources>

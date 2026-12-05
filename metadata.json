@@ -1,0 +1,6 @@
+{
+  "name": "Orbital Tracker",
+  "description": "Rastreo orbital SGP4 en vivo de misiones satelitales operativas de NASA, Roscosmos, CNSA y ESA en globo 3D con terminador solar real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
